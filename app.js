@@ -27,7 +27,7 @@
     for (const identifier of ['topExportPdfBtn', 'topPrintBtn', 'topExportSvgBtn', 'topExportPngBtn', 'exportConfigBtn', 'saveTemplateBtn']) {
       element(identifier).disabled = busy || !valid;
     }
-    element('applyLandscapeLayout').disabled = busy || !valid;
+    if (busy || !valid) element('applyLandscapeLayout').disabled = true;
     element('previousPage').disabled = currentPage === 0 || !valid;
     element('nextPage').disabled = currentPage >= state.pageCount - 1 || !valid;
     element('pagePosition').textContent = `${currentPage + 1} / ${state.pageCount}`;
@@ -37,14 +37,29 @@
 
   function showValidation(message = '') {
     valid = !message;
-    element('validationMessage').textContent = message;
+    const stale = !valid && Boolean(lastScene);
+    element('validationMessage').textContent = message ? `${message}${stale ? ' 当前参数无效，显示上次有效预览；' : ''}修正后才能导出或保存。` : '';
     element('validationMessage').hidden = !message;
-    element('paperSheet').hidden = !valid;
+    element('paperSheet').hidden = !valid && !lastScene;
+    element('previewStale').hidden = !stale;
+    element('validationEmpty').hidden = valid || Boolean(lastScene);
     for (const identifier of ['cellSizeDisplay', 'englishSizeDisplay', 'linedSizeDisplay']) {
       if (!valid) element(identifier).textContent = '当前参数无法排版，请按提示调整。';
     }
     if (message) element('saveStatus').textContent = '参数有误，未保存';
     updateActions();
+  }
+
+  // 数值框被清空或暂不合法时显示占位符，不让 NaN 进入界面文案。
+  function formatNumber(value, digits) {
+    return Number.isFinite(value) ? value.toFixed(digits) : '—';
+  }
+
+  // 场景本身不携带纸型，按布局结果判断，避免切换纸型时读取到未定义字段。
+  function formatSize(scene) {
+    if (scene.english) return `组高 ${formatNumber(scene.english.groupHeight, 1)} mm · 间距 ${formatNumber(scene.english.gapHeight, 1)} mm`;
+    if (scene.lined) return `行距 ${formatNumber(scene.lined.spacing, 1)} mm`;
+    return `${formatNumber(scene.cellWidth, 1)} × ${formatNumber(scene.cellHeight, 1)} mm`;
   }
 
   function saveState() {
@@ -83,15 +98,18 @@
     element('gapConfigInputs').hidden = !config.enableGap;
     element('gapHeightMm').disabled = !config.enableGap || config.gapMode !== 'fixed';
     element('gapRatio').disabled = !config.enableGap || config.gapMode !== 'ratio';
-    element('gapRatioVal').textContent = `${Math.round(config.gapRatio * 100)}%`;
+    element('gapRatioVal').textContent = Number.isFinite(config.gapRatio) ? `${Math.round(config.gapRatio * 100)}%` : '—';
     element('wordCountArea').hidden = !config.showWordCount;
     element('compositionFitMode').disabled = !config.fillVerticalHeight;
     element('linedSpacing').disabled = config.linedFillVertical;
     element('englishGroupHeightLabel').textContent = config.englishFillVertical ? '组高比例基准 (mm)' : '四线三格高度 (mm)';
     element('englishGapHeightLabel').textContent = config.englishFillVertical ? '间距比例基准 (mm)' : '组间距 (mm)';
-    element('compositionCountHint').textContent = `每栏 ${config.cols}列 × ${config.rows}行 = ${config.cols * config.rows}字`;
-    const recommendation = landscapeLayouts[config.cols * config.rows];
-    element('landscapeRecommendation').hidden = config.paperOrientation !== 'l' || config.columnsCount !== 1 || !recommendation;
+    const wordCount = config.cols * config.rows;
+    element('compositionCountHint').textContent = Number.isFinite(wordCount) ? `每栏 ${config.cols}列 × ${config.rows}行 = ${wordCount}字` : '请输入完整的列数与行数';
+    const recommendation = Number.isFinite(wordCount) ? landscapeLayouts[wordCount] : undefined;
+    const showRecommendation = config.paperOrientation === 'l' && config.columnsCount === 1 && Boolean(recommendation);
+    element('landscapeRecommendation').hidden = !showRecommendation;
+    if (!showRecommendation) element('applyLandscapeLayout').disabled = true;
     if (recommendation) element('applyLandscapeLayout').textContent = `应用横版推荐：${recommendation.cols}列 × ${recommendation.rows}行`;
     document.querySelectorAll('.color-pill').forEach(button => {
       const active = button.dataset.color === config.lineColor;
@@ -127,6 +145,7 @@
     return { ...candidate, ...overrides };
   }
 
+  // 非法候选值只影响提示与操作状态：state 不更新、不保存，预览保留上次有效结果。
   function acceptConfiguration(candidate, synchronize = false) {
     try {
       const normalized = grid.validateDocument(candidate);
@@ -146,31 +165,38 @@
     }
   }
 
+  function markInvalidInputs(candidate) {
+    for (const [key, defaultValue] of Object.entries(grid.defaults)) {
+      const input = control(key);
+      if (!input || input.type === 'checkbox' || typeof defaultValue !== 'number') continue;
+      if (!Number.isFinite(candidate[key]) || !input.validity.valid) input.setAttribute('aria-invalid', 'true');
+    }
+  }
+
   function updateTags(scene) {
     const spec = grid.paperSpecs[state.paperSize];
     element('tagPaper').textContent = `${spec.name} ${state.paperOrientation === 'p' ? '纵向' : '横向'} · ${state.columnsCount === 2 ? '双栏' : '单栏'}`;
+    const size = formatSize(scene);
     if (state.paperType === 'composition') {
-      const size = `${scene.cellWidth.toFixed(1)} × ${scene.cellHeight.toFixed(1)} mm`;
       element('tagGrid').textContent = `${state.cols}列 × ${state.rows}行`;
       element('tagCellSize').textContent = `方格 ${size}`;
-      element('cellSizeDisplay').textContent = `${size} · 槽高 ${scene.gapHeight.toFixed(1)} mm`;
+      element('cellSizeDisplay').textContent = `${size} · 槽高 ${formatNumber(scene.gapHeight, 1)} mm`;
       const count = state.cols * state.rows * state.columnsCount;
       element('tagWords').textContent = `${count} 字/页 · 共 ${count * state.pageCount} 字`;
     } else if (state.paperType === 'english') {
       element('tagGrid').textContent = `${state.englishRows} 组四线三格`;
-      const size = `组高 ${scene.english.groupHeight.toFixed(1)} mm · 间距 ${scene.english.gapHeight.toFixed(1)} mm`;
       element('tagCellSize').textContent = size;
       element('englishSizeDisplay').textContent = `实际打印：${size}（${state.englishFillVertical ? '按行数铺满' : '保持指定尺寸'}）`;
       element('tagWords').textContent = `${state.pageCount} 页`;
     } else {
       element('tagGrid').textContent = `${state.linedRows} 行横线`;
-      const size = `行距 ${scene.lined.spacing.toFixed(1)} mm`;
       element('tagCellSize').textContent = size;
       element('linedSizeDisplay').textContent = `实际打印：${size}（${state.linedFillVertical ? '按行数铺满' : '保持指定尺寸'}）`;
       element('tagWords').textContent = `${state.pageCount} 页`;
     }
     element('layoutWarning').textContent = scene.warnings.join(' ');
     element('layoutWarning').hidden = !scene.warnings.length;
+    element('svgContainer').setAttribute('aria-label', `稿纸预览${valid ? '' : '（当前参数无效，显示上次有效预览）'}：${element('tagPaper').textContent}，第 ${currentPage + 1} 页`);
   }
 
   function renderPreview() {
@@ -178,9 +204,11 @@
     if (!valid) return;
     const { pageCount, pngDpi, ...geometry } = state;
     const signature = JSON.stringify([geometry, currentPage]);
-    if (signature !== lastGeometry) {
+    if (!lastScene || signature !== lastGeometry) {
       lastScene = grid.buildScene(state, currentPage);
       element('svgContainer').innerHTML = grid.sceneToSvg(lastScene);
+      // 场景同时标记生成时的纸型，界面文案与当前配置保持一致。
+      lastScene.paperType = state.paperType;
       lastGeometry = signature;
     }
     updateTags(lastScene);
@@ -286,8 +314,8 @@
       if (!input) continue;
       const eventName = input.tagName === 'SELECT' || input.type === 'checkbox' ? 'change' : 'input';
       input.addEventListener(eventName, () => {
-        const accepted = acceptConfiguration(readForm());
-        if (!accepted && !input.validity.valid) input.setAttribute('aria-invalid', 'true');
+        const candidate = readForm();
+        if (!acceptConfiguration(candidate)) markInvalidInputs(candidate);
       });
     }
     document.querySelectorAll('.preset-card').forEach(button => button.addEventListener('click', () => {
@@ -298,10 +326,8 @@
       const recommendation = landscapeLayouts[state.cols * state.rows];
       if (!valid || busy || state.paperType !== 'composition' || state.paperOrientation !== 'l' || state.columnsCount !== 1 || !recommendation) return;
       try {
-        const candidate = grid.validateDocument(readForm({ ...recommendation, fillVerticalHeight: true, compositionFitMode: 'square' }));
-        if (acceptConfiguration(candidate, true)) {
-          notify(`已应用横版 ${recommendation.cols}列 × ${recommendation.rows}行，字数与其他设置保持不变。`);
-        }
+        acceptConfiguration(readForm({ ...recommendation, fillVerticalHeight: true, compositionFitMode: 'square' }), true);
+        notify(`已应用横版 ${recommendation.cols}列 × ${recommendation.rows}行，字数与其他设置保持不变。`);
       } catch (error) {
         notify(`无法应用横版推荐：${error.message} 原配置未改变。`, true);
       }
@@ -311,6 +337,16 @@
       acceptConfiguration(readForm());
     }));
     document.querySelectorAll('.bg-swatch').forEach(button => button.addEventListener('click', () => acceptConfiguration(readForm({ bgColor: button.dataset.bg }))));
+    // 失焦时补挂输入框自身的约束校验状态，避免清空后只在值变化时提示一次。
+    document.addEventListener('focusout', event => {
+      const input = event.target;
+      if (input instanceof HTMLInputElement && input.type === 'number') {
+        const empty = input.value.trim() === '';
+        const editable = !input.disabled && document.body.contains(input);
+        if (editable && empty) input.setAttribute('aria-invalid', 'true');
+        else if (!empty && !input.validity.valid) input.setAttribute('aria-invalid', 'true');
+      }
+    });
     element('zoomIn').addEventListener('click', () => manualZoom(0.15));
     element('zoomOut').addEventListener('click', () => manualZoom(-0.15));
     element('zoomFit').addEventListener('click', () => { fitMode = true; fitZoom(); });
