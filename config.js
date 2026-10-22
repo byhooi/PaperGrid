@@ -86,5 +86,5 @@
     return JSON.stringify({ version: 1, config: validateConfig(config) }, null, 2);
   }
 
-  Object.assign(grid, { paperSpecs, defaults, presets, numericRules, validateConfig, parseConfiguration, serializeConfiguration });
+  Object.assign(grid, { paperSpecs, defaults, presets, numericRules, enumRules, validateConfig, parseConfiguration, serializeConfiguration });
 })(globalThis.PaperGrid ||= {});
