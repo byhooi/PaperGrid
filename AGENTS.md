@@ -15,21 +15,22 @@ PaperGrid 是离线可用的纯前端稿纸生成器，无后端、npm 依赖或
 
 ## 开发与验证命令
 
-在仓库根目录执行；本地服务需要 Python，完整验证需要 PowerShell、Node.js 和 Git。
+在仓库根目录执行；本地服务需要 Python，完整验证需要 Node.js 和 Git（Windows 的 `pwsh` 也可运行同一入口）。
 
 ```sh
 python -m http.server 8000 --bind 127.0.0.1
 node --check render.js
 node scripts/test_layout.js
+node scripts/test_exports.js
 ```
 
-以上依次启动静态服务、检查单文件语法、运行布局回归。访问 `http://127.0.0.1:8000`；优先使用服务器而非直接打开 HTML。
+以上依次启动静态服务、检查单文件语法、运行布局回归与导出层回归。访问 `http://127.0.0.1:8000`；优先使用服务器而非直接打开 HTML。
 
-```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File scripts/verify.ps1
+```sh
+node scripts/verify.js
 ```
 
-完整检查包含 JavaScript 语法、离线资源存在性、布局回归及 `git diff --check`。
+完整检查包含 JavaScript 语法、离线资源存在性、布局与导出回归及空白检查。`scripts/verify.ps1` 只委托该 Node 入口，`.github/workflows/verify.yml` 在 Ubuntu 上执行同一命令。
 
 ## 代码风格与命名
 

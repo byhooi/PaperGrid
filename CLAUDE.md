@@ -18,13 +18,13 @@ node --check render.js
 
 也可直接打开 `index.html`，但本地文件模式可能限制字体加载和持久存储，优先使用静态服务器。
 
-项目现有的完整基础检查命令（需要 PowerShell、Node.js 和 Git）：
+项目现有的完整基础检查命令（需要 Node.js 和 Git）：
 
-```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File scripts/verify.ps1
+```sh
+node scripts/verify.js
 ```
 
-该脚本检查应用脚本与字体脚本的 JavaScript 语法、离线资源是否存在，运行 `scripts/test_layout.js` 布局回归检查，并执行 `git diff --check`。布局回归也可单独运行 `node scripts/test_layout.js`，不需要 npm 依赖。目前没有独立 lint 配置或自动化单元测试框架。排版和导出仍须在浏览器中验证；具体清单见 `README.md` 的“验证”章节。
+该脚本检查应用脚本与字体脚本的 JavaScript 语法、离线资源是否存在，运行 `scripts/test_layout.js` 布局回归与 `scripts/test_exports.js` 导出层回归，并扫描空白。它以脚本自身目录定位仓库，可在任何工作目录调用；`scripts/verify.ps1` 只委托该入口。两个回归也可单独运行，不需要 npm 依赖。目前没有独立 lint 配置或自动化单元测试框架。排版和导出仍须在浏览器中验证；具体清单见 `README.md` 的“验证”章节。
 
 ## 架构与数据流
 
