@@ -118,6 +118,47 @@ async function run() {
   close(landscape.internal.pageSize.getWidth(), 420);
   close(landscape.internal.pageSize.getHeight(), 297);
 
+  // PDF 绘图状态缓存：显著减少重复调用，同时确保每页开头独立初始化不跨页误继承。
+  const calls = { setFillColor: 0, setDrawColor: 0, setLineWidth: 0, setLineDashPattern: 0, setTextColor: 0, setFontSize: 0, setGState: 0, line: 0, rect: 0, text: 0, pageLog: [] };
+  const createSpyPdf = () => ({
+    GState: class { constructor(params) { this.params = params; } },
+    setGState(gs) { calls.setGState++; calls.pageLog.push(['gstate', gs.params.opacity]); },
+    setFillColor(color) { calls.setFillColor++; calls.pageLog.push(['fill', color]); },
+    rect() { calls.rect++; },
+    setDrawColor(color) { calls.setDrawColor++; calls.pageLog.push(['drawColor', color]); },
+    setLineWidth(width) { calls.setLineWidth++; calls.pageLog.push(['lineWidth', width]); },
+    setLineDashPattern(dash) { calls.setLineDashPattern++; calls.pageLog.push(['dash', dash.join(',')]); },
+    line() { calls.line++; },
+    setTextColor(color) { calls.setTextColor++; calls.pageLog.push(['textColor', color]); },
+    setFontSize(size) { calls.setFontSize++; calls.pageLog.push(['fontSize', size]); },
+    text() { calls.text++; },
+  });
+  const spyPdf = createSpyPdf();
+  const miPage = grid.buildScene({ ...grid.defaults, gridHelperLine: 'mi', columnsCount: 2, showHeaderInfo: true, showTitleLine: true, showPageNumber: true }, 0);
+  grid.drawSceneToPdf(spyPdf, miPage);
+  const lineCount = miPage.shapes.filter(shape => shape.type === 'line').length;
+  assert.ok(lineCount > 3000);
+  assert.equal(calls.line, lineCount);
+  assert.equal(calls.setDrawColor, 1, '同色场景全页只应设置 1 次描边颜色');
+  assert.ok(calls.setLineWidth <= 15, `缓存后线宽设置应大幅减少，实际 ${calls.setLineWidth} 次`);
+  assert.ok(calls.setLineDashPattern <= 10, `缓存后虚线设置应大幅减少，实际 ${calls.setLineDashPattern} 次`);
+  assert.equal(calls.setGState, 0, '全页不透明时不应生成多余的透明度状态');
+
+  // 跨页切换：第 2 页开头必须重新设置样式，且带透明度页的末尾复位不泄漏。
+  const engSpy = createSpyPdf();
+  calls.pageLog = [];
+  const engConfig = { ...grid.presets['english-four'], pageCount: 2, englishMidLineStyle: 'red', englishSlantedGuides: true };
+  grid.drawSceneToPdf(engSpy, grid.buildScene(engConfig, 0));
+  const firstPageEvents = calls.pageLog.length;
+  grid.drawSceneToPdf(engSpy, grid.buildScene(engConfig, 1));
+  const secondPageEvents = calls.pageLog.slice(firstPageEvents);
+  assert.equal(secondPageEvents[0][0], 'fill', '第 2 页首图元应重新设置填充色');
+  assert.ok(secondPageEvents.some(([kind, val]) => kind === 'drawColor' && val === '#2c3038'), '第 2 页必须重新设置默认线条颜色');
+  assert.ok(secondPageEvents.some(([kind, val]) => kind === 'drawColor' && val === '#ef4444'), '第 2 页必须重新设置中线红线颜色');
+  assert.ok(secondPageEvents.some(([kind, val]) => kind === 'gstate' && val === 0.6), '斜线透明度应被应用');
+  assert.equal(secondPageEvents.at(-1)[0], 'gstate');
+  assert.equal(secondPageEvents.at(-1)[1], 1, '含透明度的页面末尾必须恢复不透明');
+
   // SVG：复用同一份场景，纸张物理尺寸以 mm 表示，未嵌字体时不输出 @font-face。
   const svgConfig = { ...grid.defaults, showHeaderInfo: true, showTitleLine: true };
   const svg = grid.sceneToSvg(grid.buildScene(svgConfig, 0));

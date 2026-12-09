@@ -60,6 +60,59 @@
     return `${name}_${config.paperSize.toUpperCase()}_${pageIndex === undefined ? config.pageCount + '页' : '第' + (pageIndex + 1) + '页'}.${extension}`;
   }
 
+  // 仅在页内缓存绘图状态；每页调用必须从初始态开始，避免假定跨页自动继承样式。
+  function drawSceneToPdf(documentPdf, scene) {
+    let opacity = 1;
+    let fillColor = null;
+    let drawColor = null;
+    let lineWidth = null;
+    let dashKey = null;
+    let textColor = null;
+    let fontSize = null;
+
+    for (const shape of scene.shapes) {
+      const nextOpacity = shape.opacity ?? 1;
+      if (nextOpacity !== opacity) {
+        documentPdf.setGState(new documentPdf.GState({ opacity: nextOpacity, 'stroke-opacity': nextOpacity }));
+        opacity = nextOpacity;
+      }
+      if (shape.type === 'rect') {
+        if (shape.fill !== fillColor) {
+          documentPdf.setFillColor(shape.fill);
+          fillColor = shape.fill;
+        }
+        documentPdf.rect(shape.left, shape.top, shape.width, shape.height, 'F');
+      } else if (shape.type === 'line') {
+        if (shape.color !== drawColor) {
+          documentPdf.setDrawColor(shape.color);
+          drawColor = shape.color;
+        }
+        if (shape.width !== lineWidth) {
+          documentPdf.setLineWidth(shape.width);
+          lineWidth = shape.width;
+        }
+        const nextDashKey = shape.dash.join(',');
+        if (nextDashKey !== dashKey) {
+          documentPdf.setLineDashPattern(shape.dash, 0);
+          dashKey = nextDashKey;
+        }
+        documentPdf.line(shape.startX, shape.startY, shape.endX, shape.endY);
+      } else {
+        if (shape.color !== textColor) {
+          documentPdf.setTextColor(shape.color);
+          textColor = shape.color;
+        }
+        const nextFontSize = shape.size * 72 / 25.4;
+        if (nextFontSize !== fontSize) {
+          documentPdf.setFontSize(nextFontSize);
+          fontSize = nextFontSize;
+        }
+        documentPdf.text(shape.value, shape.left, shape.baseline, { align: shape.align });
+      }
+    }
+    if (opacity !== 1) documentPdf.setGState(new documentPdf.GState({ opacity: 1, 'stroke-opacity': 1 }));
+  }
+
   async function createPdf(input, onProgress = () => {}) {
     const config = grid.validateDocument(input);
     const [font] = await Promise.all([loadFont(), loadScript('assets/jspdf-4.2.1.umd.min.js')]);
@@ -74,28 +127,7 @@
     for (let pageIndex = 0; pageIndex < config.pageCount; pageIndex++) {
       const scene = grid.buildScene(config, pageIndex);
       if (pageIndex > 0) documentPdf.addPage([scene.paperWidth, scene.paperHeight], orientation);
-      let opacity = 1;
-      for (const shape of scene.shapes) {
-        const nextOpacity = shape.opacity ?? 1;
-        if (nextOpacity !== opacity) {
-          documentPdf.setGState(new documentPdf.GState({ opacity: nextOpacity, 'stroke-opacity': nextOpacity }));
-          opacity = nextOpacity;
-        }
-        if (shape.type === 'rect') {
-          documentPdf.setFillColor(shape.fill);
-          documentPdf.rect(shape.left, shape.top, shape.width, shape.height, 'F');
-        } else if (shape.type === 'line') {
-          documentPdf.setDrawColor(shape.color);
-          documentPdf.setLineWidth(shape.width);
-          documentPdf.setLineDashPattern(shape.dash, 0);
-          documentPdf.line(shape.startX, shape.startY, shape.endX, shape.endY);
-        } else {
-          documentPdf.setTextColor(shape.color);
-          documentPdf.setFontSize(shape.size * 72 / 25.4);
-          documentPdf.text(shape.value, shape.left, shape.baseline, { align: shape.align });
-        }
-      }
-      documentPdf.setGState(new documentPdf.GState({ opacity: 1, 'stroke-opacity': 1 }));
+      drawSceneToPdf(documentPdf, scene);
       onProgress(pageIndex + 1, config.pageCount);
       await new Promise(resolve => setTimeout(resolve, 0));
     }
@@ -170,5 +202,5 @@
   }
 
   window.addEventListener('pagehide', () => liveUrls.forEach(releaseUrl));
-  Object.assign(grid, { pngPixelBudget, pngSize, downloadBlob, loadFont, filename, createPdf, exportSvg, exportPng, openPrintPdf });
+  Object.assign(grid, { pngPixelBudget, pngSize, downloadBlob, loadFont, filename, drawSceneToPdf, createPdf, exportSvg, exportPng, openPrintPdf });
 })(globalThis.PaperGrid ||= {});
