@@ -23,11 +23,18 @@
     element('appStatus').classList.toggle('status-error', error);
   }
 
+  function updatePreviewAriaLabel() {
+    element('svgContainer').setAttribute('aria-label', `稿纸预览${valid ? '' : '（当前参数无效，显示上次有效预览）'}：${element('tagPaper').textContent}，第 ${currentPage + 1} 页`);
+  }
+
   function updateActions() {
     for (const identifier of ['topExportPdfBtn', 'topPrintBtn', 'topExportSvgBtn', 'topExportPngBtn', 'exportConfigBtn', 'saveTemplateBtn']) {
       element(identifier).disabled = busy || !valid;
     }
-    if (busy || !valid) element('applyLandscapeLayout').disabled = true;
+    const recommendation = landscapeLayouts[state.cols * state.rows];
+    const canApplyLandscape = valid && !busy && state.paperType === 'composition' && state.paperOrientation === 'l' && state.columnsCount === 1 && Boolean(recommendation)
+      && !(state.cols === recommendation.cols && state.rows === recommendation.rows && state.fillVerticalHeight && state.compositionFitMode === 'square');
+    element('applyLandscapeLayout').disabled = !canApplyLandscape;
     element('previousPage').disabled = currentPage === 0 || !valid;
     element('nextPage').disabled = currentPage >= state.pageCount - 1 || !valid;
     element('pagePosition').textContent = `${currentPage + 1} / ${state.pageCount}`;
@@ -46,6 +53,7 @@
     for (const identifier of ['cellSizeDisplay', 'englishSizeDisplay', 'linedSizeDisplay']) {
       if (!valid) element(identifier).textContent = '当前参数无法排版，请按提示调整。';
     }
+    if (stale) updatePreviewAriaLabel();
     if (message) element('saveStatus').textContent = '参数有误，未保存';
     updateActions();
   }
@@ -107,9 +115,8 @@
     const wordCount = config.cols * config.rows;
     element('compositionCountHint').textContent = Number.isFinite(wordCount) ? `每栏 ${config.cols}列 × ${config.rows}行 = ${wordCount}字` : '请输入完整的列数与行数';
     const recommendation = Number.isFinite(wordCount) ? landscapeLayouts[wordCount] : undefined;
-    const showRecommendation = config.paperOrientation === 'l' && config.columnsCount === 1 && Boolean(recommendation);
+    const showRecommendation = config.paperType === 'composition' && config.paperOrientation === 'l' && config.columnsCount === 1 && Boolean(recommendation);
     element('landscapeRecommendation').hidden = !showRecommendation;
-    if (!showRecommendation) element('applyLandscapeLayout').disabled = true;
     if (recommendation) element('applyLandscapeLayout').textContent = `应用横版推荐：${recommendation.cols}列 × ${recommendation.rows}行`;
     document.querySelectorAll('.color-pill').forEach(button => {
       const active = button.dataset.color === config.lineColor;
@@ -196,7 +203,7 @@
     }
     element('layoutWarning').textContent = scene.warnings.join(' ');
     element('layoutWarning').hidden = !scene.warnings.length;
-    element('svgContainer').setAttribute('aria-label', `稿纸预览${valid ? '' : '（当前参数无效，显示上次有效预览）'}：${element('tagPaper').textContent}，第 ${currentPage + 1} 页`);
+    updatePreviewAriaLabel();
   }
 
   function renderPreview() {
@@ -325,11 +332,8 @@
     element('applyLandscapeLayout').addEventListener('click', () => {
       const recommendation = landscapeLayouts[state.cols * state.rows];
       if (!valid || busy || state.paperType !== 'composition' || state.paperOrientation !== 'l' || state.columnsCount !== 1 || !recommendation) return;
-      try {
-        acceptConfiguration(readForm({ ...recommendation, fillVerticalHeight: true, compositionFitMode: 'square' }), true);
+      if (acceptConfiguration(readForm({ ...recommendation, fillVerticalHeight: true, compositionFitMode: 'square' }), true)) {
         notify(`已应用横版 ${recommendation.cols}列 × ${recommendation.rows}行，字数与其他设置保持不变。`);
-      } catch (error) {
-        notify(`无法应用横版推荐：${error.message} 原配置未改变。`, true);
       }
     });
     document.querySelectorAll('.color-pill').forEach(button => button.addEventListener('click', () => {
@@ -357,6 +361,21 @@
     element('nextPage').addEventListener('click', () => { currentPage = Math.min(state.pageCount - 1, currentPage + 1); scheduleRender(); });
     for (const [identifier, kind] of [['topExportPdfBtn', 'pdf'], ['topPrintBtn', 'print'], ['topExportSvgBtn', 'svg'], ['topExportPngBtn', 'png']]) {
       element(identifier).addEventListener('click', () => runExport(kind));
+    }
+    const moreExports = document.querySelector('.more-exports');
+    if (moreExports) {
+      document.addEventListener('click', event => {
+        if (moreExports.open && !moreExports.contains(event.target)) moreExports.open = false;
+      });
+      document.addEventListener('keydown', event => {
+        if (event.key === 'Escape' && moreExports.open) {
+          moreExports.open = false;
+          moreExports.querySelector('summary')?.focus();
+        }
+      });
+      for (const identifier of ['topExportSvgBtn', 'topExportPngBtn']) {
+        element(identifier).addEventListener('click', () => { moreExports.open = false; });
+      }
     }
     element('exportConfigBtn').addEventListener('click', () => grid.downloadBlob(new Blob([grid.serializeConfiguration(state)], { type: 'application/json;charset=utf-8' }), 'PaperGrid配置.json'));
     element('importConfigFile').addEventListener('change', importConfiguration);
