@@ -175,5 +175,30 @@ for (const compositionFitMode of ['fill', 'square']) {
 }
 assert.throws(() => grid.validateConfig({ compositionFitMode: 'stretch' }));
 assert.throws(() => grid.validateConfig({ compositionFitMode: true }));
+
+// 贯通竖线仅在允许贯穿或无行间槽时合并；默认槽高>0且不贯穿时保留行间留白。
+const unmerged = grid.buildScene({ ...grid.defaults, columnsCount: 2 }, 0);
+const mergedBySplit = grid.buildScene({ ...grid.defaults, columnsCount: 2, splitVerticalLines: true }, 0);
+const mergedByZeroGap = grid.buildScene({ ...grid.defaults, columnsCount: 2, enableGap: false }, 0);
+const verticalSegments = scene => scene.shapes.filter(shape => shape.type === 'line' && Math.abs(shape.startX - shape.endX) < 0.0001 && Math.abs(shape.width - grid.defaults.innerLineWidth) < 0.0001 && !shape.dash.length);
+assert.equal(verticalSegments(unmerged).length, 2 * grid.defaults.rows * (grid.defaults.cols - 1));
+assert.equal(verticalSegments(mergedBySplit).length, 2 * (grid.defaults.cols - 1));
+assert.equal(verticalSegments(mergedByZeroGap).length, 2 * (grid.defaults.cols - 1));
+for (const shape of verticalSegments(mergedBySplit)) {
+  close(shape.startY, mergedBySplit.columns[0].top);
+  close(shape.endY, mergedBySplit.columns[0].top + mergedBySplit.columns[0].height);
+}
+
+// SVG 合批输出保持虚线子路径相位与精确线宽，省略冗余默认属性。
+const miScene = grid.buildScene({ ...grid.presets['primary-300'], gridHelperLine: 'mi', columnsCount: 2 }, 0);
+const miSvg = grid.sceneToSvg(miScene);
+assert.ok(miSvg.includes('stroke-width="0.105"'), '辅助线宽 0.105 mm 不应被四舍五入截断');
+assert.ok(!miSvg.includes('stroke-dasharray="none"'), '实线不应输出冗余 stroke-dasharray="none"');
+assert.ok(!miSvg.includes('opacity="1"'), '默认不透明不应输出冗余 opacity="1"');
+const helperPaths = [...miSvg.matchAll(/<path d="([^"]+)"[^>]*stroke-dasharray="0\.8,0\.8"/g)].map(match => match[1]);
+assert.equal(helperPaths.length, 2, '双栏米字格辅助线应按栏合批为 2 个 path');
+const totalSubpaths = helperPaths.reduce((sum, d) => sum + (d.match(/M/g) || []).length, 0);
+assert.equal(totalSubpaths, 2 * grid.defaults.cols * grid.defaults.rows * 4, '合批后子路径数应与格内辅助线数量严格一致');
+
 assert.equal(rejected, 4);
-console.log(`布局回归通过：${cases} 种有效页面组合、${rejected} 种无法排版配置，以及固定尺寸、超高恢复、跨页字数和配置兼容检查。`);
+console.log(`布局回归通过：${cases} 种有效页面组合、${rejected} 种无法排版配置，以及固定尺寸、超高恢复、跨页字数、竖线合批和配置兼容检查。`);

@@ -26,8 +26,31 @@
       const { left, top, width, height } = column;
       if (config.paperType === 'composition') {
         const { cellWidth, cellHeight, gapHeight } = layout;
+        const mergeVerticals = config.splitVerticalLines || gapHeight === 0;
+        if (config.gridHelperLine !== 'none') {
+          const helperWidth = config.innerLineWidth * 0.7;
+          for (let rowIndex = 0; rowIndex < config.rows; rowIndex++) {
+            const rowTop = top + rowIndex * (cellHeight + gapHeight);
+            const rowBottom = rowTop + cellHeight;
+            for (let cellIndex = 0; cellIndex < config.cols; cellIndex++) {
+              const cellLeft = left + cellIndex * cellWidth;
+              line(cellLeft, rowTop + cellHeight / 2, cellLeft + cellWidth, rowTop + cellHeight / 2, helperWidth, [0.8, 0.8]);
+              line(cellLeft + cellWidth / 2, rowTop, cellLeft + cellWidth / 2, rowBottom, helperWidth, [0.8, 0.8]);
+              if (config.gridHelperLine === 'mi') {
+                line(cellLeft, rowTop, cellLeft + cellWidth, rowBottom, helperWidth, [0.8, 0.8]);
+                line(cellLeft + cellWidth, rowTop, cellLeft, rowBottom, helperWidth, [0.8, 0.8]);
+              }
+            }
+          }
+        }
         line(left, top, left, top + height, config.outerLineWidth);
         line(left + width, top, left + width, top + height, config.outerLineWidth);
+        if (mergeVerticals) {
+          for (let columnNumber = 1; columnNumber < config.cols; columnNumber++) {
+            const coordinate = left + columnNumber * cellWidth;
+            line(coordinate, top, coordinate, top + height);
+          }
+        }
         for (let rowIndex = 0; rowIndex < config.rows; rowIndex++) {
           const rowTop = top + rowIndex * (cellHeight + gapHeight);
           const rowBottom = rowTop + cellHeight;
@@ -35,20 +58,10 @@
           if (rowIndex === 0) line(left, rowTop, left + width, rowTop, config.outerLineWidth);
           line(left, rowBottom, left + width, rowBottom, gapHeight === 0 && rowIndex === config.rows - 1 ? config.outerLineWidth : config.innerLineWidth);
           if (gapHeight > 0) line(left, gapBottom, left + width, gapBottom, rowIndex === config.rows - 1 ? config.outerLineWidth : config.innerLineWidth);
-          for (let columnNumber = 1; columnNumber < config.cols; columnNumber++) {
-            const coordinate = left + columnNumber * cellWidth;
-            line(coordinate, rowTop, coordinate, config.splitVerticalLines ? gapBottom : rowBottom);
-          }
-          if (config.gridHelperLine !== 'none') {
-            for (let cellIndex = 0; cellIndex < config.cols; cellIndex++) {
-              const cellLeft = left + cellIndex * cellWidth;
-              const helperWidth = config.innerLineWidth * 0.7;
-              line(cellLeft, rowTop + cellHeight / 2, cellLeft + cellWidth, rowTop + cellHeight / 2, helperWidth, [0.8, 0.8]);
-              line(cellLeft + cellWidth / 2, rowTop, cellLeft + cellWidth / 2, rowBottom, helperWidth, [0.8, 0.8]);
-              if (config.gridHelperLine === 'mi') {
-                line(cellLeft, rowTop, cellLeft + cellWidth, rowBottom, helperWidth, [0.8, 0.8]);
-                line(cellLeft + cellWidth, rowTop, cellLeft, rowBottom, helperWidth, [0.8, 0.8]);
-              }
+          if (!mergeVerticals) {
+            for (let columnNumber = 1; columnNumber < config.cols; columnNumber++) {
+              const coordinate = left + columnNumber * cellWidth;
+              line(coordinate, rowTop, coordinate, rowBottom);
             }
           }
           if (config.showWordCount && gapHeight > 0.8) {
@@ -102,15 +115,54 @@
     return String(value).replace(/[&<>"']/g, character => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&apos;' })[character]);
   }
 
+  function formatSvgNumber(value) {
+    const rounded = Number(value.toFixed(4));
+    return Object.is(rounded, -0) ? '0' : String(rounded);
+  }
+
+  function formatLineStyle(shape) {
+    const dash = shape.dash.length ? shape.dash.map(formatSvgNumber).join(',') : '';
+    const opacity = shape.opacity !== undefined && shape.opacity !== 1 ? formatSvgNumber(shape.opacity) : '';
+    const width = formatSvgNumber(shape.width);
+    const key = `${shape.color}|${width}|${dash}|${opacity}`;
+    const attrs = `stroke="${escapeXml(shape.color)}" stroke-width="${width}"${dash ? ` stroke-dasharray="${dash}"` : ''}${opacity ? ` opacity="${opacity}"` : ''}`;
+    return { key, attrs };
+  }
+
+  function flushLineBatch(batch, parts) {
+    if (!batch.length) return;
+    if (batch.length === 1) {
+      const shape = batch[0].shape;
+      parts.push(`<line x1="${formatSvgNumber(shape.startX)}" y1="${formatSvgNumber(shape.startY)}" x2="${formatSvgNumber(shape.endX)}" y2="${formatSvgNumber(shape.endY)}" ${batch[0].attrs}/>`);
+    } else {
+      // 每个 M 子路径会按 SVG 规范重置虚线相位，因此同样式连续线段合批不影响虚线节奏。
+      const d = batch.map(({ shape }) => `M${formatSvgNumber(shape.startX)} ${formatSvgNumber(shape.startY)}L${formatSvgNumber(shape.endX)} ${formatSvgNumber(shape.endY)}`).join('');
+      parts.push(`<path d="${d}" fill="none" ${batch[0].attrs}/>`);
+    }
+    batch.length = 0;
+  }
+
   function sceneToSvg(scene, embeddedFont = '') {
-    const content = scene.shapes.map(shape => {
-      if (shape.type === 'rect') return `<rect x="${shape.left}" y="${shape.top}" width="${shape.width}" height="${shape.height}" fill="${escapeXml(shape.fill)}"/>`;
-      if (shape.type === 'line') return `<line x1="${shape.startX}" y1="${shape.startY}" x2="${shape.endX}" y2="${shape.endY}" stroke="${escapeXml(shape.color)}" stroke-width="${shape.width}" stroke-dasharray="${shape.dash.join(',') || 'none'}" opacity="${shape.opacity}"/>`;
-      const anchor = { left: 'start', center: 'middle', right: 'end' }[shape.align];
-      return `<text x="${shape.left}" y="${shape.baseline}" font-size="${shape.size}" font-family="PaperGridSans, sans-serif" fill="${escapeXml(shape.color)}" text-anchor="${anchor}">${escapeXml(shape.value)}</text>`;
-    }).join('');
+    const parts = [];
+    const lineBatch = [];
+    for (const shape of scene.shapes) {
+      if (shape.type === 'line') {
+        const style = formatLineStyle(shape);
+        if (lineBatch.length && lineBatch[0].key !== style.key) flushLineBatch(lineBatch, parts);
+        lineBatch.push({ shape, ...style });
+        continue;
+      }
+      flushLineBatch(lineBatch, parts);
+      if (shape.type === 'rect') {
+        parts.push(`<rect x="${formatSvgNumber(shape.left)}" y="${formatSvgNumber(shape.top)}" width="${formatSvgNumber(shape.width)}" height="${formatSvgNumber(shape.height)}" fill="${escapeXml(shape.fill)}"/>`);
+      } else {
+        const anchor = { left: 'start', center: 'middle', right: 'end' }[shape.align];
+        parts.push(`<text x="${formatSvgNumber(shape.left)}" y="${formatSvgNumber(shape.baseline)}" font-size="${formatSvgNumber(shape.size)}" font-family="PaperGridSans, sans-serif" fill="${escapeXml(shape.color)}" text-anchor="${anchor}">${escapeXml(shape.value)}</text>`);
+      }
+    }
+    flushLineBatch(lineBatch, parts);
     const fontStyle = embeddedFont ? `<defs><style>@font-face{font-family:PaperGridSans;src:url(data:font/ttf;base64,${embeddedFont}) format('truetype');}</style></defs>` : '';
-    return `<svg xmlns="http://www.w3.org/2000/svg" width="${scene.paperWidth}mm" height="${scene.paperHeight}mm" viewBox="0 0 ${scene.paperWidth} ${scene.paperHeight}" role="img" aria-label="稿纸第 ${scene.pageIndex + 1} 页">${fontStyle}${content}</svg>`;
+    return `<svg xmlns="http://www.w3.org/2000/svg" width="${formatSvgNumber(scene.paperWidth)}mm" height="${formatSvgNumber(scene.paperHeight)}mm" viewBox="0 0 ${formatSvgNumber(scene.paperWidth)} ${formatSvgNumber(scene.paperHeight)}" role="img" aria-label="稿纸第 ${scene.pageIndex + 1} 页">${fontStyle}${parts.join('')}</svg>`;
   }
 
   Object.assign(grid, { buildScene, sceneToSvg });
