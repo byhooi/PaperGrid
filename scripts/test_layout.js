@@ -200,5 +200,44 @@ assert.equal(helperPaths.length, 2, '双栏米字格辅助线应按栏合批为 
 const totalSubpaths = helperPaths.reduce((sum, d) => sum + (d.match(/M/g) || []).length, 0);
 assert.equal(totalSubpaths, 2 * grid.defaults.cols * grid.defaults.rows * 4, '合批后子路径数应与格内辅助线数量严格一致');
 
+// 新增预设：800 字考场作文纸与低年级田字格。
+const exam800 = grid.presets['exam-800'];
+grid.validateDocument(exam800);
+assert.equal(exam800.cols * exam800.rows * exam800.pageCount, 800);
+assert.equal(exam800.showHeaderInfo, true);
+assert.equal(exam800.showTitleLine, true);
+assert.equal(exam800.showPageNumber, true);
+const examPage2 = grid.buildScene(exam800, 1);
+const examPage2Counts = examPage2.shapes.filter(shape => shape.type === 'text' && /^\d+$/.test(shape.value));
+assert.equal(Number(examPage2Counts.at(-1).value), 800);
+
+const tianPractice = grid.presets['tian-practice'];
+grid.validateDocument(tianPractice);
+const tianLayout = grid.computeLayout(tianPractice);
+close(tianLayout.cellWidth, tianLayout.cellHeight);
+assert.equal(tianPractice.gridHelperLine, 'tian');
+assert.equal(tianPractice.showWordCount, false);
+
+// 页眉信息栏与题目行改用矢量横线：窄纸张大边距下字号可读且全部线条不越界。
+for (const paperType of ['composition', 'english']) {
+  const narrow = grid.buildScene({
+    ...grid.defaults, paperType, paperSize: 'a5', paperOrientation: 'p',
+    marginLeft: 40, marginRight: 40, showHeaderInfo: true, showTitleLine: true,
+    cols: 10, rows: 10, englishRows: 8,
+  }, 0);
+  const headerTexts = narrow.shapes.filter(shape => shape.type === 'text' && shape.baseline < narrow.contentTop);
+  assert.equal(headerTexts.length, 4, '信息栏 3 项 + 题目行 1 项共 4 处标签');
+  for (const label of headerTexts) {
+    assert.ok(!label.value.includes('___'), '页眉不再使用下划线字符拼接填表线');
+    assert.ok(label.size >= 2.4, `窄纸张页眉字号不应过小，实际 ${label.size}`);
+  }
+  const headerLines = narrow.shapes.filter(shape => shape.type === 'line' && shape.startY < narrow.contentTop);
+  assert.equal(headerLines.length, 4, '信息栏 3 条 + 题目行 1 条共 4 条矢量下划线');
+  for (const underline of headerLines) {
+    assert.ok(underline.startX >= 40 && underline.endX <= narrow.paperWidth - 40 + 0.000001);
+    assert.ok(underline.endX > underline.startX + 2);
+  }
+}
+
 assert.equal(rejected, 4);
-console.log(`布局回归通过：${cases} 种有效页面组合、${rejected} 种无法排版配置，以及固定尺寸、超高恢复、跨页字数、竖线合批和配置兼容检查。`);
+console.log(`布局回归通过：${cases} 种有效页面组合、${rejected} 种无法排版配置，以及新预设、矢量页眉、固定尺寸、超高恢复、跨页字数、竖线合批和配置兼容检查。`);

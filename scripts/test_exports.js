@@ -161,12 +161,15 @@ async function run() {
 
   // SVG：复用同一份场景，纸张物理尺寸以 mm 表示，未嵌字体时不输出 @font-face。
   const svgConfig = { ...grid.defaults, showHeaderInfo: true, showTitleLine: true };
-  const svg = grid.sceneToSvg(grid.buildScene(svgConfig, 0));
+  const svgScene = grid.buildScene(svgConfig, 0);
+  const svg = grid.sceneToSvg(svgScene);
   assert.ok(svg.includes('width="210mm" height="297mm" viewBox="0 0 210 297"'));
   assert.ok(!svg.includes('@font-face'));
-  assert.ok(svg.includes('>姓名：__________</text>'));
+  assert.ok(svg.includes('>姓名：</text>'));
+  assert.ok(svg.includes('>题目：</text>'));
+  assert.ok(!svg.includes('__________'));
   assert.ok(!svg.includes('NaN'));
-  const embedded = grid.sceneToSvg(grid.buildScene(svgConfig, 0), 'AAEAAA');
+  const embedded = grid.sceneToSvg(svgScene, 'AAEAAA');
   assert.ok(embedded.includes('@font-face{font-family:PaperGridSans;src:url(data:font/ttf;base64,AAEAAA)'));
 
   // 双栏折线：起点跟随内容区，末页不含页眉带，终点保留页码留白。
@@ -188,10 +191,13 @@ async function run() {
     }
   }
 
-  // PNG 尺寸预检：预算边界用受控场景验证，不依赖当前纸张恰好触发。
+  // PNG 尺寸预检与 Canvas 2D 直接绘制：预算边界用受控场景验证，核对像素换算、实线合批与虚线相位保护。
   const realBuildScene = grid.buildScene;
   const capture = () => {
-    const state = { width: 300, height: 150, allocated: null, contexts: 0, drawn: 0, encoded: 0, toBlobResult: 'ok' };
+    const state = {
+      width: 300, height: 150, allocated: null, contexts: 0, encoded: 0, toBlobResult: 'ok',
+      fillRects: [], strokes: 0, beginPaths: 0, moves: 0, lines: 0, texts: [], dashes: [], lastAlpha: 1, lastDash: [],
+    };
     globalThis.document.createElement = tagName => {
       if (tagName === 'script') return { src: '', remove() {} };
       if (tagName === 'canvas') {
@@ -204,7 +210,18 @@ async function run() {
             assert.equal(type, '2d');
             state.contexts++;
             state.allocated = [canvas.width, canvas.height];
-            return { drawImage() { state.drawn++; } };
+            return {
+              lineCap: '', lineJoin: '', textBaseline: '', fillStyle: '', strokeStyle: '', lineWidth: 1, font: '', textAlign: 'left',
+              get globalAlpha() { return state.lastAlpha; },
+              set globalAlpha(value) { state.lastAlpha = value; },
+              fillRect(x, y, w, h) { state.fillRects.push([x, y, w, h]); },
+              setLineDash(dash) { state.lastDash = [...dash]; state.dashes.push([...dash]); },
+              beginPath() { state.beginPaths++; },
+              moveTo() { state.moves++; },
+              lineTo() { state.lines++; },
+              stroke() { state.strokes++; },
+              fillText(value, x, y) { state.texts.push({ value, x, y, font: this.font, align: this.textAlign, baseline: this.textBaseline }); },
+            };
           },
           toBlob(callback) {
             state.encoded++;
@@ -215,19 +232,43 @@ async function run() {
       }
       return { href: '', download: '', click() { fake.downloaded.push({ href: this.href, download: this.download }); }, remove() {} };
     };
-    globalThis.Image = class {
-      set src(value) {
-        this.currentSrc = value;
-        state.imageSrc = value;
-        setImmediate(() => state.imageError ? this.onerror() : this.onload());
-      }
-    };
     return state;
   };
   const withPaper = (scene) => { grid.buildScene = () => scene; };
   const restoreScene = () => { grid.buildScene = realBuildScene; };
 
+  // FontFace 注册路径：失败不缓存，重试成功且仅注册一次。
+  const addedFaces = [];
+  let failFace = true;
+  globalThis.FontFace = class {
+    constructor(family, source, descriptors) {
+      this.family = family;
+      this.source = source;
+      this.descriptors = descriptors;
+    }
+    async load() {
+      if (failFace) {
+        failFace = false;
+        throw new Error('模拟字体解码失败');
+      }
+      return this;
+    }
+  };
+  globalThis.document.fonts = {
+    add(face) { addedFaces.push(face); },
+    ready: Promise.resolve(),
+  };
   grid.fontBase64 = FONT_BASE64;
+  await assert.rejects(grid.ensureCanvasFont(), /无法加载画布字体/);
+  assert.equal(addedFaces.length, 0);
+  await grid.ensureCanvasFont();
+  await grid.ensureCanvasFont();
+  assert.equal(addedFaces.length, 1, '画布字体成功注册后应缓存，不重复注册');
+  assert.equal(addedFaces[0].family, 'PaperGridSans');
+  assert.ok(addedFaces[0].source instanceof ArrayBuffer && addedFaces[0].source.byteLength > 1000);
+  delete globalThis.FontFace;
+  delete globalThis.document.fonts;
+
   for (const [paper, dpi, expected] of [
     ['a4', 300, [2480, 3508]], ['a4', 150, [1240, 1754]],
     ['a3', 300, [3508, 4961]], ['a3', 150, [1754, 2480]],
@@ -235,21 +276,31 @@ async function run() {
   ]) {
     resetFake();
     const state = capture();
-    await grid.exportPng({ ...grid.defaults, paperSize: paper, pngDpi: dpi }, 0);
+    await grid.exportPng({ ...grid.defaults, paperSize: paper, pngDpi: dpi, showHeaderInfo: true }, 0);
     assert.deepEqual(state.allocated, expected, `${paper.toUpperCase()} ${dpi} DPI 像素尺寸`);
     assert.deepEqual([state.width, state.height], [0, 0], '导出结束后释放画布尺寸');
     assert.equal(state.contexts, 1);
-    assert.equal(state.drawn, 1);
+    assert.equal(state.fillRects.length, 1);
+    assert.ok(Math.abs(state.fillRects[0][2] - expected[0]) <= 1);
+    assert.ok(Math.abs(state.fillRects[0][3] - expected[1]) <= 1);
+    assert.ok(state.lines > 100);
+    assert.ok(state.strokes < state.lines / 5, '实线合批后 Canvas stroke 次数应远少于线段数');
+    assert.ok(state.texts.some(item => item.value === '姓名：' && item.baseline === 'alphabetic'));
     assert.equal(state.encoded, 1);
     assert.equal(fake.downloaded.length, 1);
-    assert.equal(fake.revoked.length, 1, '导出成功后应释放临时 URL');
-    assert.equal(fake.blobTypes[0], 'image/svg+xml;charset=utf-8');
+    assert.equal(fake.blobTypes[0], 'image/png');
   }
+
+  // 含透明度斜线的英语纸：绘制结束后透明度和虚线状态必须复位。
+  resetFake();
+  let state = capture();
+  await grid.exportPng({ ...grid.presets['english-four'], englishSlantedGuides: true, pngDpi: 150 }, 0);
+  assert.equal(state.lastAlpha, 1, '绘制结束后 globalAlpha 必须恢复为 1');
+  assert.deepEqual(state.lastDash, [], '绘制结束后虚线设置必须清空');
 
   // 预算超限：设置画布尺寸之前拒绝，不创建上下文，也不产生下载。
   resetFake();
-  let state = capture();
-  fake.revoked = [];
+  state = capture();
   withPaper({ paperWidth: 40000, paperHeight: 40000, shapes: [] });
   await assert.rejects(grid.exportPng({ ...grid.defaults, pngDpi: 300 }, 0), /图片过大.*超过 25 百万像素.*150 DPI.*PDF/);
   assert.equal(state.contexts, 0, '预算超限时不应获取绘图上下文');
@@ -267,39 +318,26 @@ async function run() {
     restoreScene();
   }
 
-  // 画布创建失败、图片加载失败、编码返回空值：分别提示并在 finally 中清理资源。
+  // 画布创建失败与编码返回空值：分别提示并在 finally 中清理资源。
   resetFake();
   grid.fontBase64 = FONT_BASE64;
   const realCreateElement = globalThis.document.createElement;
   globalThis.document.createElement = tagName => tagName === 'canvas' ? { getContext: () => null } : realCreateElement(tagName);
   await assert.rejects(grid.exportPng(grid.defaults, 0), /无法创建画布/);
-  assert.equal(fake.revoked.length, 0, '获取上下文前失败的路径没有创建临时 URL');
 
   state = capture();
-  fake.revoked = [];
-  state.imageError = true;
-  await assert.rejects(grid.exportPng(grid.defaults, 0), /图片加载失败/);
-  assert.equal(fake.revoked.length, 1);
-  assert.equal(state.encoded, 0);
+  state.toBlobResult = 'empty';
+  await assert.rejects(grid.exportPng(grid.defaults, 0), /PNG 生成失败.*较低的 DPI/);
+  assert.equal(fake.downloaded.length, 0);
   assert.equal(state.width, 0, '失败后应释放画布');
   assert.equal(state.height, 0);
 
-  state = capture();
-  fake.revoked = [];
-  state.toBlobResult = 'empty';
-  await assert.rejects(grid.exportPng(grid.defaults, 0), /PNG 生成失败.*较低的 DPI/);
-  assert.equal(fake.revoked.length, 1);
-  assert.equal(fake.downloaded.length, 0);
-  assert.equal(state.width, 0);
-
-  // 失败后重试与重复导出都能成功，且每次只下载一个文件、释放一个 URL。
+  // 失败后重试与重复导出都能成功，且每次只下载一个文件。
   for (const attempt of [1, 2]) {
     state = capture();
-    fake.revoked = [];
     fake.downloaded = [];
     await grid.exportPng(grid.defaults, 0);
     assert.equal(fake.downloaded.length, 1, `第 ${attempt} 次导出产生一个下载`);
-    assert.equal(fake.revoked.length, 1, `第 ${attempt} 次导出释放一个 URL`);
     assert.equal(fake.downloaded[0].download, '作文纸_A4_第1页.png');
   }
   globalThis.document.createElement = realCreateElement;
@@ -354,6 +392,8 @@ async function run() {
   }
   const missing = Object.keys(grid.defaults).filter(key => !present.includes(key)).filter(key => key !== 'lineColor');
   assert.deepEqual(missing, ['bgColor'], '除背景色（色块按钮）外，每个默认字段都应有对应控件');
+  const htmlPresets = [...html.matchAll(/data-preset="([^"]+)"/g)].map(match => match[1]);
+  assert.deepEqual(htmlPresets, Object.keys(grid.presets), '界面预设卡片应与 config.presets 严格一致');
 
   // 静态首帧标签与默认布局一致，避免初始化前闪出旧数值。
   const defaultLayout = grid.computeLayout(grid.defaults);

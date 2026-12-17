@@ -13,14 +13,27 @@
     };
     const english = config.paperType === 'english';
     if (pageIndex === 0 && config.showHeaderInfo) {
-      const labels = english ? ['Name: __________', 'Class: __________', 'No: __________'] : ['姓名：__________', '班级：__________', '学号：__________'];
+      const labels = english ? ['Name:', 'Class:', 'No:'] : ['姓名：', '班级：', '学号：'];
       const availableWidth = layout.paperWidth - config.marginLeft - config.marginRight;
-      labels.forEach((label, labelIndex) => text(label, config.marginLeft + labelIndex * availableWidth / 3, config.marginTop + 4, Math.min(3.3, availableWidth / 65)));
+      const slotWidth = availableWidth / labels.length;
+      const itemGap = Math.min(5, slotWidth * 0.12);
+      const fontSize = Math.max(2.4, Math.min(3.3, availableWidth / 55));
+      const baseline = config.marginTop + 5.5;
+      labels.forEach((label, labelIndex) => {
+        const slotLeft = config.marginLeft + labelIndex * slotWidth;
+        text(label, slotLeft, baseline, fontSize);
+        const estimatedWidth = english ? label.length * fontSize * 0.56 : label.length * fontSize * 1.02;
+        const lineStart = slotLeft + estimatedWidth + 1.2;
+        const lineEnd = slotLeft + slotWidth - (labelIndex < labels.length - 1 ? itemGap : 0);
+        if (lineEnd > lineStart + 2) line(lineStart, baseline + 1.1, lineEnd, baseline + 1.1, config.innerLineWidth);
+      });
     }
     if (pageIndex === 0 && config.showTitleLine) {
-      const baseline = config.marginTop + (config.showHeaderInfo ? 16 : 4);
-      text(english ? 'Title: ' : '题目：', config.marginLeft, baseline, 3.6);
-      line(config.marginLeft + 14, baseline + 1.5, layout.paperWidth - config.marginRight, baseline + 1.5);
+      const baseline = config.marginTop + (config.showHeaderInfo ? 19 : 7);
+      text(english ? 'Title:' : '题目：', config.marginLeft, baseline, 3.6);
+      const lineStart = config.marginLeft + (english ? 10.5 : 11.5);
+      const lineEnd = layout.paperWidth - config.marginRight;
+      if (lineEnd > lineStart + 2) line(lineStart, baseline + 1.2, lineEnd, baseline + 1.2, config.innerLineWidth);
     }
     layout.columns.forEach((column, columnIndex) => {
       const { left, top, width, height } = column;

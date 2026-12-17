@@ -5,6 +5,9 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>作文纸、英语四线三格与横线纸生成器 - PaperGrid</title>
   <meta name="description" content="自定义中文作文纸、英语四线三格和课业横线纸，实时预览每页版式，导出矢量 PDF、SVG 与高清 PNG。配置保存在本机，无需上传。">
+  <meta name="theme-color" content="#3b82f6">
+  <link rel="icon" href="favicon.svg" type="image/svg+xml">
+  <link rel="manifest" href="manifest.webmanifest">
   <link rel="stylesheet" href="style.css">
   <script defer src="config.js"></script>
   <script defer src="layout.js"></script>
@@ -37,18 +40,18 @@
 
     <!-- 顶部核心快捷导出区 -->
     <div class="nav-actions">
-      <button id="topExportPdfBtn" class="action-btn btn-pdf">
+      <button type="button" id="topExportPdfBtn" class="action-btn btn-pdf">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="12" y1="18" x2="12" y2="12"/><line x1="9" y1="15" x2="15" y2="15"/></svg>
         <span>导出 PDF</span>
       </button>
       <details class="more-exports">
         <summary class="sub-btn">更多导出</summary>
         <div class="export-menu">
-          <button id="topExportSvgBtn" class="action-btn btn-svg">
+          <button type="button" id="topExportSvgBtn" class="action-btn btn-svg">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/></svg>
             <span>导出 SVG</span>
           </button>
-          <button id="topExportPngBtn" class="action-btn btn-png">
+          <button type="button" id="topExportPngBtn" class="action-btn btn-png">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><polyline points="21 15 16 10 5 21"/></svg>
             <span>导出 PNG</span>
           </button>
@@ -57,7 +60,7 @@
           <p class="helper-text">SVG / PNG 仅导出当前预览页。多页请使用 PDF。</p>
         </div>
       </details>
-      <button id="topPrintBtn" class="action-btn btn-print">
+      <button type="button" id="topPrintBtn" class="action-btn btn-print">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="6 9 6 2 18 2 18 9"/><path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"/><rect x="6" y="14" width="12" height="8"/></svg>
         <span>打印</span>
       </button>
@@ -88,6 +91,14 @@
           <button type="button" class="preset-card" data-preset="sample-400">
             <div class="card-name">📄 小学生作文 (400字)</div>
             <div class="card-sub">20列 × 20行 · 大格铺满</div>
+          </button>
+          <button type="button" class="preset-card" data-preset="exam-800">
+            <div class="card-name">🎓 考场作文 (800字)</div>
+            <div class="card-sub">20列 × 20行 × 2页 · 含考务栏</div>
+          </button>
+          <button type="button" class="preset-card" data-preset="tian-practice">
+            <div class="card-name">✏️ 低年级田字格</div>
+            <div class="card-sub">10列 × 12行 · 大正方格练字</div>
           </button>
           <button type="button" class="preset-card" data-preset="english-four">
             <div class="card-name">🔤 英语四线三格</div>
@@ -416,6 +427,7 @@
           <div class="field-item">
             <label for="outerLineWidth">外边框粗细 (mm)</label>
             <input type="number" id="outerLineWidth" value="0.35" min="0.1" max="1.5" step="0.05">
+            <div class="helper-text" id="outerLineWidthHint" hidden>英语四线三格不使用外边框</div>
           </div>
           <div class="field-item">
             <label for="innerLineWidth">内网格粗细 (mm)</label>
@@ -478,11 +490,12 @@
           <select id="savedTemplates"><option value="">选择已保存的模板</option></select>
         </div>
         <div class="io-btn-row">
+          <button type="button" id="applyTemplateBtn" class="sub-btn" disabled>载入选中模板</button>
           <button type="button" id="deleteTemplateBtn" class="sub-btn" disabled>删除选中模板</button>
-          <button type="button" id="resetConfigBtn" class="sub-btn">恢复默认配置</button>
         </div>
+        <button type="button" id="resetConfigBtn" class="sub-btn">恢复默认配置</button>
         <div class="io-btn-row">
-          <button id="exportConfigBtn" class="sub-btn">
+          <button type="button" id="exportConfigBtn" class="sub-btn">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
             导出配置 JSON
           </button>
@@ -509,10 +522,10 @@
         </div>
 
         <div class="zoom-box">
-          <button id="zoomOut" class="tool-btn" aria-label="缩小">-</button>
+          <button type="button" id="zoomOut" class="tool-btn" aria-label="缩小">-</button>
           <span id="zoomVal" class="zoom-text">100%</span>
-          <button id="zoomIn" class="tool-btn" aria-label="放大">+</button>
-          <button id="zoomFit" class="tool-btn fit-btn" aria-pressed="true">整页适应</button>
+          <button type="button" id="zoomIn" class="tool-btn" aria-label="放大">+</button>
+          <button type="button" id="zoomFit" class="tool-btn fit-btn" aria-pressed="true">整页适应</button>
         </div>
       </div>
 

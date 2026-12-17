@@ -7,10 +7,10 @@ const fs = require('node:fs');
 const path = require('node:path');
 
 const root = path.resolve(__dirname, '..');
-const scripts = ['config.js', 'layout.js', 'render.js', 'exports.js', 'app.js', 'assets/papergrid-font.js', 'scripts/test_layout.js', 'scripts/test_exports.js', 'scripts/verify.js'];
-const assets = ['assets/jspdf-4.2.1.umd.min.js', 'assets/PaperGridSans.ttf', 'assets/jsPDF-LICENSE.txt', 'assets/NotoSansSC-OFL.txt'];
+const scripts = ['config.js', 'layout.js', 'render.js', 'exports.js', 'app.js', 'sw.js', 'assets/papergrid-font.js', 'scripts/test_layout.js', 'scripts/test_exports.js', 'scripts/verify.js'];
+const assets = ['favicon.svg', 'manifest.webmanifest', 'assets/jspdf-4.2.1.umd.min.js', 'assets/PaperGridSans.ttf', 'assets/jsPDF-LICENSE.txt', 'assets/NotoSansSC-OFL.txt'];
 const tests = ['scripts/test_layout.js', 'scripts/test_exports.js'];
-const textExtensions = new Set(['.js', '.html', '.css', '.md', '.ps1', '.py', '.yml', '.json']);
+const textExtensions = new Set(['.js', '.html', '.css', '.md', '.ps1', '.py', '.yml', '.json', '.svg', '.webmanifest']);
 const generated = new Set(['assets/papergrid-font.js', 'assets/jspdf-4.2.1.umd.min.js']);
 const failures = [];
 

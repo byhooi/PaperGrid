@@ -6,6 +6,8 @@
   const pngPixelBudget = 25000000;
   const scripts = new Map();
   const liveUrls = new Set();
+  const liveTimers = new Set();
+  let canvasFontPromise = null;
 
   function releaseUrl(url) {
     URL.revokeObjectURL(url);
@@ -18,6 +20,29 @@
     return url;
   }
 
+  function trackTimeout(callback, delay) {
+    const timer = setTimeout(() => {
+      liveTimers.delete(timer);
+      callback();
+    }, delay);
+    if (typeof timer?.unref === 'function') timer.unref();
+    liveTimers.add(timer);
+    return timer;
+  }
+
+  function trackInterval(callback, delay) {
+    const timer = setInterval(() => callback(timer), delay);
+    if (typeof timer?.unref === 'function') timer.unref();
+    liveTimers.add(timer);
+    return timer;
+  }
+
+  function clearTrackedTimer(timer) {
+    clearTimeout(timer);
+    clearInterval(timer);
+    liveTimers.delete(timer);
+  }
+
   function downloadBlob(blob, filename) {
     const url = createUrl(blob);
     const anchor = document.createElement('a');
@@ -26,7 +51,7 @@
     document.body.append(anchor);
     anchor.click();
     anchor.remove();
-    setTimeout(() => releaseUrl(url), 60000);
+    trackTimeout(() => releaseUrl(url), 60000);
   }
 
   function loadScript(source) {
@@ -153,27 +178,122 @@
     return { width, height };
   }
 
-  async function exportPng(config, pageIndex) {
+  function decodeBase64(base64) {
+    const binary = globalThis.atob(base64);
+    const bytes = new Uint8Array(binary.length);
+    for (let index = 0; index < binary.length; index++) bytes[index] = binary.charCodeAt(index);
+    return bytes.buffer;
+  }
+
+  // 直接用离线 Base64 注册到宿主 FontFaceSet，避免 SVG-in-Image 跨上下文字体竞争和 file:// 限制。
+  async function ensureCanvasFont() {
     const font = await loadFont();
+    if (typeof globalThis.FontFace !== 'function' || !document.fonts?.add) return font;
+    if (!canvasFontPromise) {
+      canvasFontPromise = (async () => {
+        const face = new globalThis.FontFace('PaperGridSans', decodeBase64(font), { weight: '400', style: 'normal' });
+        await face.load();
+        document.fonts.add(face);
+        if (document.fonts.ready) await document.fonts.ready;
+        return font;
+      })().catch(error => {
+        canvasFontPromise = null;
+        throw new Error(`无法加载画布字体：${error.message || '请重试。'}`);
+      });
+    }
+    return canvasFontPromise;
+  }
+
+  // 直接消费同一份 scene.shapes 在 Canvas 2D 绘制，跳过 SVG 序列化与浏览器二次光栅化。
+  function drawSceneToCanvas(context, scene, dpi) {
+    const scale = dpi / 25.4;
+    let alpha = 1;
+    let strokeKey = '';
+    let pendingSolid = false;
+
+    const flushSolid = () => {
+      if (!pendingSolid) return;
+      context.stroke();
+      pendingSolid = false;
+    };
+
+    const setAlpha = nextAlpha => {
+      if (nextAlpha !== alpha) {
+        flushSolid();
+        context.globalAlpha = nextAlpha;
+        alpha = nextAlpha;
+      }
+    };
+
+    context.lineCap = 'butt';
+    context.lineJoin = 'miter';
+    context.textBaseline = 'alphabetic';
+
+    for (const shape of scene.shapes) {
+      const nextAlpha = shape.opacity ?? 1;
+      if (shape.type === 'line') {
+        const dash = shape.dash.length ? shape.dash.map(value => value * scale) : [];
+        const lineWidth = shape.width * scale;
+        const key = `${shape.color}|${lineWidth}|${dash.join(',')}|${nextAlpha}`;
+        if (!dash.length) {
+          if (!pendingSolid || key !== strokeKey) {
+            flushSolid();
+            setAlpha(nextAlpha);
+            context.strokeStyle = shape.color;
+            context.lineWidth = lineWidth;
+            context.setLineDash([]);
+            context.beginPath();
+            strokeKey = key;
+            pendingSolid = true;
+          }
+          context.moveTo(shape.startX * scale, shape.startY * scale);
+          context.lineTo(shape.endX * scale, shape.endY * scale);
+        } else {
+          // 虚线逐段独立描边，保证跨浏览器每条辅助虚线都严格从相位 0 起步。
+          flushSolid();
+          setAlpha(nextAlpha);
+          if (key !== strokeKey) {
+            context.strokeStyle = shape.color;
+            context.lineWidth = lineWidth;
+            context.setLineDash(dash);
+            strokeKey = key;
+          }
+          context.beginPath();
+          context.moveTo(shape.startX * scale, shape.startY * scale);
+          context.lineTo(shape.endX * scale, shape.endY * scale);
+          context.stroke();
+        }
+        continue;
+      }
+      flushSolid();
+      setAlpha(nextAlpha);
+      if (shape.type === 'rect') {
+        context.fillStyle = shape.fill;
+        context.fillRect(shape.left * scale, shape.top * scale, shape.width * scale, shape.height * scale);
+      } else {
+        context.fillStyle = shape.color;
+        context.font = `400 ${shape.size * scale}px PaperGridSans, sans-serif`;
+        context.textAlign = shape.align;
+        context.fillText(shape.value, shape.left * scale, shape.baseline * scale);
+      }
+    }
+    flushSolid();
+    if (alpha !== 1) context.globalAlpha = 1;
+    context.setLineDash([]);
+  }
+
+  async function exportPng(config, pageIndex) {
+    await ensureCanvasFont();
     const scene = grid.buildScene(config, pageIndex);
     const size = pngSize(scene, config.pngDpi);
     const canvas = document.createElement('canvas');
     let context;
-    let url;
     try {
       canvas.width = size.width;
       canvas.height = size.height;
       context = canvas.getContext('2d');
       if (!context) throw new Error('浏览器无法创建画布，请改用 SVG 或 PDF。');
-      url = createUrl(new Blob([grid.sceneToSvg(scene, font)], { type: 'image/svg+xml;charset=utf-8' }));
-      const image = new Image();
-      await new Promise((resolve, reject) => {
-        const timer = setTimeout(() => reject(new Error('图片生成超时，请重试。')), 20000);
-        image.onload = () => { clearTimeout(timer); resolve(); };
-        image.onerror = () => { clearTimeout(timer); reject(new Error('图片加载失败，请重试或导出 SVG。')); };
-        image.src = url;
-      });
-      context.drawImage(image, 0, 0, size.width, size.height);
+      drawSceneToCanvas(context, scene, config.pngDpi);
       const blob = await new Promise(resolve => canvas.toBlob(resolve, 'image/png'));
       if (!blob) throw new Error('PNG 生成失败，请选择较低的 DPI。');
       downloadBlob(blob, filename(config, 'png', pageIndex));
@@ -184,7 +304,6 @@
       }
       throw error;
     } finally {
-      if (url) releaseUrl(url);
       if (context) {
         canvas.width = 0;
         canvas.height = 0;
@@ -196,11 +315,14 @@
     documentPdf.autoPrint();
     const url = createUrl(documentPdf.output('blob'));
     printWindow.location.replace(url);
-    const timer = setInterval(() => {
-      if (printWindow.closed) { releaseUrl(url); clearInterval(timer); }
+    trackInterval(timer => {
+      if (printWindow.closed) { releaseUrl(url); clearTrackedTimer(timer); }
     }, 1000);
   }
 
-  window.addEventListener('pagehide', () => liveUrls.forEach(releaseUrl));
-  Object.assign(grid, { pngPixelBudget, pngSize, downloadBlob, loadFont, filename, drawSceneToPdf, createPdf, exportSvg, exportPng, openPrintPdf });
+  window.addEventListener('pagehide', () => {
+    liveTimers.forEach(clearTrackedTimer);
+    liveUrls.forEach(releaseUrl);
+  });
+  Object.assign(grid, { pngPixelBudget, pngSize, downloadBlob, loadFont, ensureCanvasFont, filename, drawSceneToPdf, drawSceneToCanvas, createPdf, exportSvg, exportPng, openPrintPdf });
 })(globalThis.PaperGrid ||= {});

@@ -13,6 +13,7 @@
   let fitMode = true;
   let zoom = 1;
   let renderFrame = 0;
+  let resizeFrame = 0;
   let saveTimer = 0;
   let lastGeometry = '';
   let templates = [];
@@ -110,6 +111,9 @@
     element('wordCountArea').hidden = !config.showWordCount;
     element('compositionFitMode').disabled = !config.fillVerticalHeight;
     element('linedSpacing').disabled = config.linedFillVertical;
+    const isEnglish = config.paperType === 'english';
+    element('outerLineWidth').disabled = isEnglish;
+    element('outerLineWidthHint').hidden = !isEnglish;
     element('englishGroupHeightLabel').textContent = config.englishFillVertical ? '组高比例基准 (mm)' : '四线三格高度 (mm)';
     element('englishGapHeightLabel').textContent = config.englishFillVertical ? '间距比例基准 (mm)' : '组间距 (mm)';
     const wordCount = config.cols * config.rows;
@@ -228,6 +232,12 @@
     if (!renderFrame) renderFrame = requestAnimationFrame(renderPreview);
   }
 
+  function updatePanCursor() {
+    const viewport = element('paperViewport');
+    const canPan = viewport.scrollWidth > viewport.clientWidth + 1 || viewport.scrollHeight > viewport.clientHeight + 1;
+    viewport.classList.toggle('can-pan', canPan);
+  }
+
   function applyZoom() {
     if (!lastScene) return;
     const width = lastScene.paperWidth * 96 / 25.4;
@@ -237,6 +247,7 @@
     element('svgContainer').style.transform = `scale(${zoom})`;
     element('zoomVal').textContent = `${Math.round(zoom * 100)}%`;
     element('zoomFit').setAttribute('aria-pressed', String(fitMode));
+    updatePanCursor();
   }
 
   function fitZoom() {
@@ -245,6 +256,16 @@
     if (!viewport.clientWidth || !viewport.clientHeight) return;
     zoom = Math.max(0.05, Math.min((viewport.clientWidth - 32) / (lastScene.paperWidth * 96 / 25.4), (viewport.clientHeight - 32) / (lastScene.paperHeight * 96 / 25.4), 1.25));
     applyZoom();
+  }
+
+  function scheduleFitZoom() {
+    if (!resizeFrame) {
+      resizeFrame = requestAnimationFrame(() => {
+        resizeFrame = 0;
+        if (fitMode) fitZoom();
+        else updatePanCursor();
+      });
+    }
   }
 
   function manualZoom(delta) {
@@ -257,7 +278,17 @@
     const select = element('savedTemplates');
     select.replaceChildren(new Option('选择已保存的模板', ''));
     templates.forEach((template, index) => select.add(new Option(template.name, String(index))));
+    element('applyTemplateBtn').disabled = true;
     element('deleteTemplateBtn').disabled = true;
+  }
+
+  function applySelectedTemplate(selected) {
+    const template = templates[Number(selected)];
+    if (!template) return;
+    currentPage = 0;
+    acceptConfiguration(template.config, true);
+    element('templateName').value = template.name;
+    notify(`已载入模板“${template.name}”。`);
   }
 
   function persistTemplates(nextTemplates) {
@@ -272,6 +303,7 @@
     try {
       if (file.size > 65536) throw new Error('配置文件不能超过 64 KB。');
       const candidate = grid.validateDocument(grid.parseConfiguration(await file.text()));
+      currentPage = 0;
       acceptConfiguration(candidate, true);
       notify('配置已导入并保存。');
     } catch (error) {
@@ -298,7 +330,14 @@
     notify('正在准备导出…');
     try {
       if (kind === 'pdf' || kind === 'print') {
-        const documentPdf = await grid.createPdf(config, (completed, total) => notify(`正在生成 PDF：${completed} / ${total} 页`));
+        let lastAnnounced = 0;
+        const documentPdf = await grid.createPdf(config, (completed, total) => {
+          const now = Date.now();
+          if (completed === 1 || completed === total || now - lastAnnounced >= 400) {
+            lastAnnounced = now;
+            notify(`正在生成 PDF：${completed} / ${total} 页`);
+          }
+        });
         if (kind === 'print') {
           if (printWindow.closed) throw new Error('打印窗口已关闭，请重试。');
           grid.openPrintPdf(documentPdf, printWindow);
@@ -354,11 +393,51 @@
     element('zoomIn').addEventListener('click', () => manualZoom(0.15));
     element('zoomOut').addEventListener('click', () => manualZoom(-0.15));
     element('zoomFit').addEventListener('click', () => { fitMode = true; fitZoom(); });
-    element('paperViewport').addEventListener('wheel', event => {
-      if (event.ctrlKey) { event.preventDefault(); manualZoom(event.deltaY < 0 ? 0.1 : -0.1); }
+    const viewport = element('paperViewport');
+    viewport.addEventListener('wheel', event => {
+      if (event.ctrlKey || event.metaKey) { event.preventDefault(); manualZoom(event.deltaY < 0 ? 0.1 : -0.1); }
     }, { passive: false });
+    let panState = null;
+    viewport.addEventListener('pointerdown', event => {
+      if (event.button !== 0 || !viewport.classList.contains('can-pan')) return;
+      panState = { pointerId: event.pointerId, startX: event.clientX, startY: event.clientY, scrollLeft: viewport.scrollLeft, scrollTop: viewport.scrollTop };
+      viewport.classList.add('panning');
+      viewport.setPointerCapture?.(event.pointerId);
+    });
+    viewport.addEventListener('pointermove', event => {
+      if (!panState || event.pointerId !== panState.pointerId) return;
+      viewport.scrollLeft = panState.scrollLeft - (event.clientX - panState.startX);
+      viewport.scrollTop = panState.scrollTop - (event.clientY - panState.startY);
+    });
+    const endPan = event => {
+      if (!panState || event.pointerId !== panState.pointerId) return;
+      panState = null;
+      viewport.classList.remove('panning');
+    };
+    viewport.addEventListener('pointerup', endPan);
+    viewport.addEventListener('pointercancel', endPan);
     element('previousPage').addEventListener('click', () => { currentPage = Math.max(0, currentPage - 1); scheduleRender(); });
     element('nextPage').addEventListener('click', () => { currentPage = Math.min(state.pageCount - 1, currentPage + 1); scheduleRender(); });
+    document.addEventListener('keydown', event => {
+      if (event.ctrlKey || event.metaKey) {
+        if (event.key === '=' || event.key === '+') { event.preventDefault(); manualZoom(0.15); }
+        else if (event.key === '-') { event.preventDefault(); manualZoom(-0.15); }
+        else if (event.key === '0') { event.preventDefault(); fitMode = true; fitZoom(); }
+        return;
+      }
+      if (event.altKey || !valid) return;
+      const target = event.target;
+      if (target instanceof HTMLElement && (target.matches('input, select, textarea, button, summary') || target.isContentEditable)) return;
+      if ((event.key === 'ArrowLeft' || event.key === 'PageUp') && currentPage > 0) {
+        event.preventDefault();
+        currentPage--;
+        scheduleRender();
+      } else if ((event.key === 'ArrowRight' || event.key === 'PageDown') && currentPage < state.pageCount - 1) {
+        event.preventDefault();
+        currentPage++;
+        scheduleRender();
+      }
+    });
     for (const [identifier, kind] of [['topExportPdfBtn', 'pdf'], ['topPrintBtn', 'print'], ['topExportSvgBtn', 'svg'], ['topExportPngBtn', 'png']]) {
       element(identifier).addEventListener('click', () => runExport(kind));
     }
@@ -403,8 +482,13 @@
     });
     element('savedTemplates').addEventListener('change', event => {
       const selected = event.target.value;
+      element('applyTemplateBtn').disabled = selected === '';
       element('deleteTemplateBtn').disabled = selected === '';
-      if (selected !== '') acceptConfiguration(templates[Number(selected)].config, true);
+      if (selected !== '') applySelectedTemplate(selected);
+    });
+    element('applyTemplateBtn').addEventListener('click', () => {
+      const selected = element('savedTemplates').value;
+      if (selected !== '') applySelectedTemplate(selected);
     });
     element('deleteTemplateBtn').addEventListener('click', () => {
       const selected = element('savedTemplates').value;
@@ -415,9 +499,12 @@
     document.querySelectorAll('[data-workspace-view]').forEach(button => button.addEventListener('click', () => {
       document.body.dataset.view = button.dataset.workspaceView;
       document.querySelectorAll('[data-workspace-view]').forEach(tab => tab.setAttribute('aria-pressed', String(tab === button)));
-      if (fitMode) requestAnimationFrame(fitZoom);
+      scheduleFitZoom();
     }));
-    new ResizeObserver(() => { if (fitMode) fitZoom(); }).observe(element('paperViewport'));
+    new ResizeObserver(scheduleFitZoom).observe(viewport);
+    window.addEventListener('beforeprint', () => {
+      if (state.pageCount > 1) notify(`浏览器直接打印仅含当前第 ${currentPage + 1} 页；要打印全部 ${state.pageCount} 页，请使用顶部“打印”按钮。`);
+    });
     window.addEventListener('pagehide', flushSave);
     document.addEventListener('visibilitychange', () => { if (document.hidden) flushSave(); });
   }
@@ -442,6 +529,9 @@
     bindEvents();
     syncForm();
     renderPreview();
+    if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.protocol === 'http:')) {
+      navigator.serviceWorker.register('./sw.js').catch(() => {});
+    }
   }
 
   init();
